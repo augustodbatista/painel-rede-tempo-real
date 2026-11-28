@@ -1,0 +1,963 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SOC / NOC — Monitor de Tráfego de Rede em Tempo Real</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --panel: #121928;
+      --panel-2: #172033;
+      --border: #23304a;
+      --text: #e6edf7;
+      --muted: #8ea0bd;
+      --rx: #22d3ee;
+      --tx: #f59e0b;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --high: #f97316;
+      --crit: #ef4444;
+      --info: #3b82f6;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      background: rgba(11, 16, 27, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .brand .sub {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 8px var(--ok);
+    }
+    .dot.paused { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+    .dot.offline { background: var(--crit); box-shadow: 0 0 8px var(--crit); }
+
+    select, input, button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: var(--panel-2); border-color: #3a4f78; }
+    button.primary {
+      background: #1d4ed8;
+      border-color: #2563eb;
+    }
+    button.primary:hover { background: #2563eb; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .container {
+      max-width: 1520px;
+      margin: 0 auto;
+      padding: 16px 20px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 700;
+      font-family: var(--mono);
+      letter-spacing: -0.5px;
+    }
+    .kpi-sub {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    .rx-color { color: var(--rx); }
+    .tx-color { color: var(--tx); }
+
+    .section-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .section-title {
+      font-size: 14px;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .chart-wrap {
+      position: relative;
+      width: 100%;
+      height: 240px;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 1024px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      max-height: 380px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      background: var(--panel-2);
+      color: var(--muted);
+      text-align: left;
+      padding: 8px 10px;
+      font-weight: 600;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      border-bottom: 1px solid var(--border);
+      z-index: 2;
+    }
+    tbody td {
+      padding: 7px 10px;
+      border-bottom: 1px solid rgba(35, 48, 74, 0.55);
+      vertical-align: middle;
+    }
+    tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+    .mono { font-family: var(--mono); }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    .sev-Crítica { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .sev-Alta { background: rgba(249, 115, 22, 0.18); color: #fdba74; border: 1px solid rgba(249, 115, 22, 0.4); }
+    .sev-Média { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .sev-Informativa { background: rgba(59, 130, 246, 0.18); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.4); }
+
+    .st-ESTABLISHED { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; }
+    .st-LISTEN, .st-BOUND { background: rgba(59, 130, 246, 0.18); color: #93c5fd; }
+    .st-SYN_SENT, .st-SYN_RCVD { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+    .st-TIME_WAIT, .st-CLOSE_WAIT, .st-FIN_WAIT1, .st-FIN_WAIT2 { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
+
+    .alert-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .alert-item {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .alert-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .alert-title { font-weight: 700; font-size: 13px; }
+    .alert-detail { color: var(--muted); font-size: 12px; }
+    .alert-cmds {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .cmd-chip {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 3px 8px;
+      color: #cbd5e1;
+      cursor: pointer;
+    }
+    .cmd-chip:hover { border-color: var(--rx); color: #fff; }
+
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .checkbox-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .legend {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .legend-dot {
+      display: inline-block;
+      width: 10px;
+      height: 3px;
+      border-radius: 2px;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div>
+        <h1>Monitor de Tráfego de Rede em Tempo Real</h1>
+        <div class="sub" id="netMeta">Conectando ao fluxo de telemetria...</div>
+      </div>
+    </div>
+    <div class="controls">
+      <span class="pill" id="liveBadge"><span class="dot" id="liveDot"></span><span id="liveText">Conectando...</span></span>
+      <span class="pill" id="modeBadge">Modo: —</span>
+      <select id="ifaceSelect" title="Filtrar interface para o gráfico">
+        <option value="__ALL__">Todas Interfaces Ativas</option>
+      </select>
+      <button id="scanLanBtn" class="primary" title="Executa varredura ARP/ICMP na sub-rede local">Varrer Rede Local</button>
+      <button id="pauseBtn">Pausar</button>
+      <button id="exportBtn">Exportar JSON</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- KPIs -->
+    <section class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label"><span>Download (RX)</span><span class="rx-color">▼</span></div>
+        <div class="kpi-value rx-color" id="kpiRxRate">0 bps</div>
+        <div class="kpi-sub" id="kpiRxSub">0 pkt/s • Total: 0 B</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>Upload (TX)</span><span class="tx-color">▲</span></div>
+        <div class="kpi-value tx-color" id="kpiTxRate">0 bps</div>
+        <div class="kpi-sub" id="kpiTxSub">0 pkt/s • Total: 0 B</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>Conexões Ativas</span><span>TCP / UDP</span></div>
+        <div class="kpi-value" id="kpiConns">0</div>
+        <div class="kpi-sub" id="kpiConnsSub">ESTAB: 0 • LISTEN: 0 • SYN: 0 • TW: 0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>Saúde TCP / IP</span><span>Segmentos</span></div>
+        <div class="kpi-value" id="kpiRetrans">0 /s</div>
+        <div class="kpi-sub" id="kpiHealthSub">Retransmissões/s • Falhas: 0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label"><span>Máquinas na LAN (ARP)</span><span>Sub-rede</span></div>
+        <div class="kpi-value" id="kpiLanHosts">0</div>
+        <div class="kpi-sub" id="kpiLanSub">Gateway: —</div>
+      </div>
+    </section>
+
+    <!-- Live Chart -->
+    <section class="card">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Taxa de Tráfego em Tempo Real (Últimos 120s)</h2>
+        </div>
+        <div class="filters">
+          <div class="legend">
+            <span><span class="legend-dot" style="background: var(--rx);"></span>Download (RX)</span>
+            <span><span class="legend-dot" style="background: var(--tx);"></span>Upload (TX)</span>
+          </div>
+          <select id="chartMetric">
+            <option value="bps">Largura de Banda (bps / Mbps)</option>
+            <option value="pps">Pacotes por Segundo (PPS)</option>
+          </select>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="trafficChart"></canvas>
+      </div>
+    </section>
+
+    <!-- Alerts -->
+    <section class="card">
+      <div class="section-header">
+        <h2 class="section-title">Alertas Blue Team &amp; Diagnóstico de Segurança</h2>
+        <span class="sub" id="alertsCount" style="color: var(--muted);">0 alerta(s)</span>
+      </div>
+      <div class="alert-list" id="alertsList"></div>
+    </section>
+
+    <!-- Top Processes & Top Remotes -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="section-header">
+          <h2 class="section-title">Top Processos por Conexões</h2>
+          <span style="color: var(--muted); font-size: 11px;">Agrupado por PID</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Processo</th>
+                <th>PID</th>
+                <th>ESTAB</th>
+                <th>LISTEN</th>
+                <th>SYN</th>
+                <th>UDP</th>
+                <th>IPs Ext.</th>
+              </tr>
+            </thead>
+            <tbody id="topProcsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-header">
+          <h2 class="section-title">Top Hosts Remotos Contactados</h2>
+          <span style="color: var(--muted); font-size: 11px;">Externos / LAN</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>IP Remoto</th>
+                <th>Hostname (rDNS)</th>
+                <th>Conexões</th>
+                <th>Portas</th>
+                <th>Processos</th>
+              </tr>
+            </thead>
+            <tbody id="topRemotesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Connections Table -->
+    <section class="card">
+      <div class="section-header">
+        <h2 class="section-title">Conexões TCP / UDP em Tempo Real (<span id="connShownCount">0</span>)</h2>
+        <div class="filters">
+          <input type="text" id="connSearch" placeholder="Filtrar IP, processo, porta ou serviço..." style="min-width: 240px;" />
+          <select id="protoFilter">
+            <option value="ALL">Todos Protocolos</option>
+            <option value="TCP">TCP / TCP6</option>
+            <option value="UDP">UDP / UDP6</option>
+          </select>
+          <select id="stateFilter">
+            <option value="ALL">Todos Estados</option>
+            <option value="ESTABLISHED">ESTABLISHED</option>
+            <option value="LISTEN">LISTEN</option>
+            <option value="SYN_SENT">SYN_SENT</option>
+            <option value="TIME_WAIT">TIME_WAIT</option>
+            <option value="CLOSE_WAIT">CLOSE_WAIT</option>
+            <option value="BOUND">BOUND (UDP)</option>
+          </select>
+          <label class="checkbox-label">
+            <input type="checkbox" id="hideLoopback" checked />
+            Ocultar Loopback
+          </label>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height: 440px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Proto</th>
+              <th>Processo (PID)</th>
+              <th>Endereço Local</th>
+              <th>Endereço Remoto</th>
+              <th>Hostname</th>
+              <th>Serviço</th>
+              <th>Estado</th>
+            </tr>
+          </thead>
+          <tbody id="connsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ARP & Interfaces -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="section-header">
+          <h2 class="section-title">Dispositivos Ativos na LAN (Tabela ARP)</h2>
+          <span style="color: var(--muted); font-size: 11px;" id="lanScanStatus">Pronto</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>IP</th>
+                <th>MAC</th>
+                <th>Papel</th>
+                <th>Tipo ARP</th>
+                <th>Interface</th>
+              </tr>
+            </thead>
+            <tbody id="arpBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-header">
+          <h2 class="section-title">Interfaces de Rede</h2>
+          <span style="color: var(--muted); font-size: 11px;">Contadores acumulados</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Interface</th>
+                <th>Status</th>
+                <th>Link</th>
+                <th>RX / TX (Atual)</th>
+                <th>Total RX / TX</th>
+                <th>Erros / Descartes</th>
+              </tr>
+            </thead>
+            <tbody id="ifacesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      paused: false,
+      lastSnapshot: null,
+      ifaceHistory: {}, // alias -> [{t, rx_bps, tx_bps, rx_pps, tx_pps}]
+      selectedIface: "__ALL__",
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function formatBps(bps) {
+      if (!bps || bps < 0) return "0 bps";
+      if (bps < 1000) return `${bps.toFixed(0)} bps`;
+      if (bps < 1e6) return `${(bps / 1e3).toFixed(1)} Kbps`;
+      if (bps < 1e9) return `${(bps / 1e6).toFixed(2)} Mbps`;
+      return `${(bps / 1e9).toFixed(2)} Gbps`;
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes || bytes <= 0) return "0 B";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+      return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+    }
+
+    function copyText(text, el) {
+      navigator.clipboard?.writeText(text).then(() => {
+        const orig = el.textContent;
+        el.textContent = "Copiado!";
+        setTimeout(() => { el.textContent = orig; }, 1000);
+      });
+    }
+
+    function updateIfaceHistory(snap) {
+      for (const iface of snap.interfaces || []) {
+        if (!state.ifaceHistory[iface.alias]) state.ifaceHistory[iface.alias] = [];
+        const arr = state.ifaceHistory[iface.alias];
+        arr.push({
+          t: snap.timestamp,
+          rx_bps: iface.rx_bps,
+          tx_bps: iface.tx_bps,
+          rx_pps: iface.rx_pps,
+          tx_pps: iface.tx_pps,
+        });
+        if (arr.length > 120) arr.shift();
+      }
+    }
+
+    function syncIfaceDropdown(ifaces) {
+      const sel = $("ifaceSelect");
+      const existing = new Set(Array.from(sel.options).map((o) => o.value));
+      for (const iface of ifaces) {
+        if (iface.oper_status === "Up" && !existing.has(iface.alias)) {
+          const opt = document.createElement("option");
+          opt.value = iface.alias;
+          opt.textContent = `${iface.alias} (${iface.mac || "sem MAC"})`;
+          sel.appendChild(opt);
+        }
+      }
+    }
+
+    function drawChart(history, metric) {
+      const canvas = $("trafficChart");
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(300, Math.floor(rect.width));
+      const h = Math.max(180, Math.floor(rect.height));
+      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+        canvas.width = w * dpr;
+        canvas.height = h * dpr;
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const pad = { top: 14, right: 16, bottom: 24, left: 68 };
+      const plotW = w - pad.left - pad.right;
+      const plotH = h - pad.top - pad.bottom;
+
+      const rxKey = metric === "pps" ? "rx_pps" : "rx_bps";
+      const txKey = metric === "pps" ? "tx_pps" : "tx_bps";
+      const pts = history.length ? history : [{ t: "", rx_bps: 0, tx_bps: 0, rx_pps: 0, tx_pps: 0 }];
+
+      let maxVal = 10;
+      for (const p of pts) {
+        if (p[rxKey] > maxVal) maxVal = p[rxKey];
+        if (p[txKey] > maxVal) maxVal = p[txKey];
+      }
+      maxVal *= 1.15;
+
+      // Grid
+      ctx.strokeStyle = "#23304a";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#8ea0bd";
+      ctx.font = "11px ui-monospace, Consolas, monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+
+      const gridLines = 4;
+      for (let i = 0; i <= gridLines; i++) {
+        const y = pad.top + (plotH * i) / gridLines;
+        const val = maxVal * (1 - i / gridLines);
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(w - pad.right, y);
+        ctx.stroke();
+        const label = metric === "pps" ? `${val.toFixed(0)} p/s` : formatBps(val);
+        ctx.fillText(label, pad.left - 8, y);
+      }
+
+      // X-axis timestamps
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      const stepCount = Math.min(6, pts.length);
+      if (stepCount > 1) {
+        for (let i = 0; i < stepCount; i++) {
+          const idx = Math.floor((i * (pts.length - 1)) / (stepCount - 1));
+          const x = pad.left + (idx / Math.max(1, pts.length - 1)) * plotW;
+          ctx.fillText(pts[idx].t || "", x, h - pad.bottom + 6);
+        }
+      }
+
+      function drawSeries(key, color, fillRgba) {
+        if (pts.length < 2) return;
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          const x = pad.left + (idx / (pts.length - 1)) * plotW;
+          const y = pad.top + plotH - (p[key] / maxVal) * plotH;
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.lineTo(pad.left + plotW, pad.top + plotH);
+        ctx.lineTo(pad.left, pad.top + plotH);
+        ctx.closePath();
+        ctx.fillStyle = fillRgba;
+        ctx.fill();
+      }
+
+      drawSeries(rxKey, "#22d3ee", "rgba(34, 211, 238, 0.14)");
+      drawSeries(txKey, "#f59e0b", "rgba(245, 158, 11, 0.12)");
+    }
+
+    function renderConnections(snap) {
+      const q = $("connSearch").value.trim().toLowerCase();
+      const protoF = $("protoFilter").value;
+      const stateF = $("stateFilter").value;
+      const hideLoop = $("hideLoopback").checked;
+
+      const filtered = (snap.connections || []).filter((c) => {
+        if (hideLoop && (c.remote_ip === "127.0.0.1" || c.remote_ip === "::1" || c.local_ip === "127.0.0.1" || c.local_ip === "::1")) {
+          return false;
+        }
+        if (protoF !== "ALL" && !c.proto.startsWith(protoF)) return false;
+        if (stateF !== "ALL" && c.state !== stateF) return false;
+        if (q) {
+          const hay = `${c.proto} ${c.process} ${c.pid} ${c.local_ip}:${c.local_port} ${c.remote_ip}:${c.remote_port} ${c.remote_host} ${c.service} ${c.state}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      $("connShownCount").textContent = filtered.length;
+      const slice = filtered.slice(0, 250);
+      $("connsBody").innerHTML = slice.map((c) => {
+        const remote = c.remote_ip === "*" ? "*" : `${c.remote_ip}:${c.remote_port}`;
+        return `<tr>
+          <td class="mono">${esc(c.proto)}</td>
+          <td><strong>${esc(c.process)}</strong> <span style="color:var(--muted)" class="mono">(${c.pid})</span></td>
+          <td class="mono">${esc(c.local_ip)}:${c.local_port}</td>
+          <td class="mono">${esc(remote)}</td>
+          <td class="mono" style="color:var(--muted)">${esc(c.remote_host || "—")}</td>
+          <td>${esc(c.service || "—")}</td>
+          <td><span class="badge st-${esc(c.state)}">${esc(c.state)}</span></td>
+        </tr>`;
+      }).join("");
+    }
+
+    function renderSnapshot(snap) {
+      if (!snap || !snap.summary) return;
+      state.lastSnapshot = snap;
+      updateIfaceHistory(snap);
+      syncIfaceDropdown(snap.interfaces || []);
+
+      $("netMeta").textContent = `Host: ${snap.local_ip || "—"} • Sub-rede: ${snap.subnet_cidr || "—"} • Última amostra: ${snap.timestamp}`;
+      const capMode = snap.capabilities?.mode === "deep_packet" ? "Captura Profunda (Npcap + tshark)" : "Telemetria OS (Win32 IP Helper)";
+      $("modeBadge").textContent = `Modo: ${capMode}`;
+
+      const selectedIfaceObj = state.selectedIface === "__ALL__"
+        ? null
+        : (snap.interfaces || []).find((i) => i.alias === state.selectedIface);
+
+      const rxBps = selectedIfaceObj ? selectedIfaceObj.rx_bps : snap.summary.rx_bps;
+      const txBps = selectedIfaceObj ? selectedIfaceObj.tx_bps : snap.summary.tx_bps;
+      const rxPps = selectedIfaceObj ? selectedIfaceObj.rx_pps : snap.summary.rx_pps;
+      const txPps = selectedIfaceObj ? selectedIfaceObj.tx_pps : snap.summary.tx_pps;
+
+      let totalRxBytes = 0;
+      let totalTxBytes = 0;
+      if (selectedIfaceObj) {
+        totalRxBytes = selectedIfaceObj.rx_bytes;
+        totalTxBytes = selectedIfaceObj.tx_bytes;
+      } else {
+        for (const i of snap.interfaces || []) {
+          if (i.oper_status === "Up" && !i.alias.toLowerCase().includes("loopback")) {
+            totalRxBytes += i.rx_bytes;
+            totalTxBytes += i.tx_bytes;
+          }
+        }
+      }
+
+      $("kpiRxRate").textContent = formatBps(rxBps);
+      $("kpiRxSub").textContent = `${rxPps.toFixed(0)} pkt/s • Total: ${formatBytes(totalRxBytes)}`;
+      $("kpiTxRate").textContent = formatBps(txBps);
+      $("kpiTxSub").textContent = `${txPps.toFixed(0)} pkt/s • Total: ${formatBytes(totalTxBytes)}`;
+
+      $("kpiConns").textContent = `${snap.summary.tcp_established} / ${snap.summary.tcp_total + snap.summary.udp_total}`;
+      $("kpiConnsSub").textContent = `ESTAB: ${snap.summary.tcp_established} • LISTEN: ${snap.summary.tcp_listen} • SYN: ${snap.summary.tcp_syn_sent} • TW: ${snap.summary.tcp_time_wait}`;
+
+      const retrans = snap.protocol_rates?.tcp_retrans_segs ?? 0;
+      const fails = snap.protocol_stats?.tcp_attempt_fails ?? 0;
+      $("kpiRetrans").textContent = `${retrans.toFixed(1)} /s`;
+      $("kpiHealthSub").textContent = `Retransmissões TCP • Falhas acum.: ${fails}`;
+
+      $("kpiLanHosts").textContent = snap.summary.lan_hosts_count;
+      $("kpiLanSub").textContent = `Gateway: ${snap.gateway_ip || "—"} • ARP: ${(snap.arp_hosts || []).length} vizinho(s)`;
+
+      const scanInfo = snap.lan_scan || {};
+      $("scanLanBtn").disabled = Boolean(scanInfo.running);
+      $("scanLanBtn").textContent = scanInfo.running ? "Varrendo..." : "Varrer Rede Local";
+      $("lanScanStatus").textContent = scanInfo.running
+        ? "Varredura ARP/ICMP em andamento..."
+        : (scanInfo.last_run ? `Última varredura: ${scanInfo.last_run}` : "Cache ARP ao vivo");
+
+      const chartHist = state.selectedIface === "__ALL__"
+        ? (snap.history || [])
+        : (state.ifaceHistory[state.selectedIface] || []);
+      drawChart(chartHist, $("chartMetric").value);
+
+      // Alerts
+      const alerts = snap.alerts || [];
+      $("alertsCount").textContent = `${alerts.length} alerta(s)`;
+      $("alertsList").innerHTML = alerts.map((a) => `
+        <div class="alert-item">
+          <div class="alert-top">
+            <span class="badge sev-${esc(a.severity)}">${esc(a.severity)}</span>
+            <span class="alert-title">${esc(a.title)}</span>
+          </div>
+          <div class="alert-detail">${esc(a.detail)}</div>
+          <div class="alert-cmds">
+            <span class="cmd-chip" data-copy="${esc(a.wireshark_filter)}" onclick="copyText(this.dataset.copy, this)" title="Clique para copiar o filtro Wireshark">Wireshark: ${esc(a.wireshark_filter)}</span>
+            <span class="cmd-chip" data-copy="${esc(a.tshark_cmd)}" onclick="copyText(this.dataset.copy, this)" title="Clique para copiar o comando tshark">tshark: ${esc(a.tshark_cmd)}</span>
+          </div>
+        </div>
+      `).join("");
+
+      // Top Processes
+      $("topProcsBody").innerHTML = (snap.top_processes || []).map((p) => `
+        <tr>
+          <td><strong>${esc(p.process)}</strong></td>
+          <td class="mono">${p.pid}</td>
+          <td class="mono">${p.established}</td>
+          <td class="mono">${p.listen}</td>
+          <td class="mono" style="color:${p.syn_sent > 0 ? 'var(--warn)' : 'inherit'}">${p.syn_sent}</td>
+          <td class="mono">${p.udp}</td>
+          <td class="mono">${p.unique_remotes}</td>
+        </tr>
+      `).join("");
+
+      // Top Remotes
+      $("topRemotesBody").innerHTML = (snap.top_remotes || []).map((r) => `
+        <tr>
+          <td class="mono">${esc(r.ip)}</td>
+          <td class="mono" style="color:var(--muted)">${esc(r.hostname || "—")}</td>
+          <td class="mono">${r.count}</td>
+          <td class="mono">${esc((r.ports || []).join(", ") || "—")}</td>
+          <td>${esc((r.processes || []).join(", "))}</td>
+        </tr>
+      `).join("");
+
+      // ARP Hosts
+      const arpRows = [];
+      if (snap.local_ip) {
+        arpRows.push(`<tr>
+          <td class="mono">${esc(snap.local_ip)}</td>
+          <td class="mono">Local</td>
+          <td><span class="badge st-LISTEN">Esta Máquina</span></td>
+          <td>Local</td>
+          <td>Host</td>
+        </tr>`);
+      }
+      for (const a of snap.arp_hosts || []) {
+        const badgeCls = a.role === "Gateway" ? "st-ESTABLISHED" : "st-TIME_WAIT";
+        arpRows.push(`<tr>
+          <td class="mono">${esc(a.ip)}</td>
+          <td class="mono">${esc(a.mac)}</td>
+          <td><span class="badge ${badgeCls}">${esc(a.role)}</span></td>
+          <td>${esc(a.type)}</td>
+          <td>${esc(a.interface)}</td>
+        </tr>`);
+      }
+      $("arpBody").innerHTML = arpRows.join("");
+
+      // Interfaces
+      $("ifacesBody").innerHTML = (snap.interfaces || []).map((i) => `
+        <tr>
+          <td><strong>${esc(i.alias)}</strong><div style="color:var(--muted);font-size:11px">${esc(i.mac || "")}</div></td>
+          <td><span class="badge ${i.oper_status === 'Up' ? 'st-ESTABLISHED' : 'st-TIME_WAIT'}">${esc(i.oper_status)}</span></td>
+          <td class="mono">${i.rx_link_bps > 0 ? `${(i.rx_link_bps / 1e6).toFixed(0)} Mbps` : "—"}</td>
+          <td class="mono"><span class="rx-color">▼ ${formatBps(i.rx_bps)}</span><br/><span class="tx-color">▲ ${formatBps(i.tx_bps)}</span></td>
+          <td class="mono">${formatBytes(i.rx_bytes)} / ${formatBytes(i.tx_bytes)}</td>
+          <td class="mono">${i.rx_errors + i.tx_errors} / ${i.rx_discards + i.tx_discards}</td>
+        </tr>
+      `).join("");
+
+      renderConnections(snap);
+    }
+
+    function setLiveStatus(status) {
+      const dot = $("liveDot");
+      const text = $("liveText");
+      dot.className = "dot";
+      if (status === "live") {
+        text.textContent = "AO VIVO • 1s";
+      } else if (status === "paused") {
+        dot.classList.add("paused");
+        text.textContent = "PAUSADO";
+      } else {
+        dot.classList.add("offline");
+        text.textContent = "RECONECTANDO...";
+      }
+    }
+
+    $("pauseBtn").addEventListener("click", () => {
+      state.paused = !state.paused;
+      $("pauseBtn").textContent = state.paused ? "Retomar" : "Pausar";
+      setLiveStatus(state.paused ? "paused" : "live");
+    });
+
+    $("scanLanBtn").addEventListener("click", async () => {
+      $("scanLanBtn").disabled = true;
+      $("scanLanBtn").textContent = "Varrendo...";
+      try {
+        await fetch("/api/scan-lan", { method: "POST" });
+      } catch (_) {}
+    });
+
+    $("exportBtn").addEventListener("click", () => {
+      if (!state.lastSnapshot) return;
+      const blob = new Blob([JSON.stringify(state.lastSnapshot, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `rede-snapshot-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    $("ifaceSelect").addEventListener("change", (e) => {
+      state.selectedIface = e.target.value;
+      if (state.lastSnapshot) renderSnapshot(state.lastSnapshot);
+    });
+
+    $("chartMetric").addEventListener("change", () => {
+      if (state.lastSnapshot) renderSnapshot(state.lastSnapshot);
+    });
+
+    ["connSearch", "protoFilter", "stateFilter", "hideLoopback"].forEach((id) => {
+      $(id).addEventListener("input", () => {
+        if (state.lastSnapshot) renderConnections(state.lastSnapshot);
+      });
+      $(id).addEventListener("change", () => {
+        if (state.lastSnapshot) renderConnections(state.lastSnapshot);
+      });
+    });
+
+    window.addEventListener("resize", () => {
+      if (state.lastSnapshot) {
+        const chartHist = state.selectedIface === "__ALL__"
+          ? (state.lastSnapshot.history || [])
+          : (state.ifaceHistory[state.selectedIface] || []);
+        drawChart(chartHist, $("chartMetric").value);
+      }
+    });
+
+    function connectStream() {
+      const es = new EventSource("/api/stream");
+      es.onopen = () => {
+        if (!state.paused) setLiveStatus("live");
+      };
+      es.onmessage = (ev) => {
+        if (state.paused) return;
+        try {
+          const snap = JSON.parse(ev.data);
+          renderSnapshot(snap);
+        } catch (err) {
+          console.error(err);
+        }
+      };
+      es.onerror = () => {
+        if (!state.paused) setLiveStatus("offline");
+      };
+    }
+
+    fetch("/api/snapshot")
+      .then((r) => r.json())
+      .then((snap) => renderSnapshot(snap))
+      .catch(() => {})
+      .finally(() => connectStream());
+  </script>
+</body>
+</html>
